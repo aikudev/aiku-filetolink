@@ -9,7 +9,7 @@ from pathlib import Path
 
 from aiohttp import web
 from pyrogram import Client
-from pyrogram.types import BotCommand
+from pyrogram.types import BotCommand, BotCommandScopeChat
 
 from aiku_f2l import __version__
 from aiku_f2l.bot import register_handlers
@@ -73,24 +73,30 @@ async def _start_secondary_clients(
 
 
 async def _set_bot_commands(bot: Client, owner_id: int) -> None:
-    commands = [
+    public_commands = [
         BotCommand("start", "Start"),
         BotCommand("help", "Help"),
         BotCommand("ping", "Ping"),
         BotCommand("link", "Get link (group reply)"),
     ]
-    if owner_id > 0:
-        commands.extend([
-            BotCommand("status", "System status (owner)"),
-            BotCommand("stats", "Database stats (owner)"),
-            BotCommand("ban", "Ban user or channel (owner)"),
-            BotCommand("unban", "Unban user or channel (owner)"),
-            BotCommand("broadcast", "Broadcast message (owner)"),
-        ])
     try:
-        await bot.set_bot_commands(commands)
+        await bot.set_bot_commands(public_commands)
     except Exception as exc:
-        logger.warning("Could not register bot commands: %s", type(exc).__name__)
+        logger.warning("Could not register public bot commands: %s", type(exc).__name__)
+    if owner_id > 0:
+        owner_commands = [
+            *public_commands,
+            BotCommand("admin", "Admin panel"),
+            BotCommand("status", "System status"),
+            BotCommand("stats", "Database stats"),
+            BotCommand("ban", "Ban user or channel"),
+            BotCommand("unban", "Unban user or channel"),
+            BotCommand("broadcast", "Broadcast message"),
+        ]
+        try:
+            await bot.set_bot_commands(owner_commands, scope=BotCommandScopeChat(chat_id=owner_id))
+        except Exception as exc:
+            logger.warning("Could not register owner bot commands: %s", type(exc).__name__)
 
 
 async def run(config: Config) -> None:

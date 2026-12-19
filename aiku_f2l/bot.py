@@ -24,6 +24,7 @@ from pyrogram.errors import (
 from pyrogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from aiku_f2l import __version__, uptime_seconds
+from aiku_f2l.admin import register_admin_handlers
 from aiku_f2l.config import Config
 from aiku_f2l.db import Database
 from aiku_f2l.media import PUBLIC_HASH_LENGTH, build_links, extract_media_info
@@ -68,8 +69,8 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
     def _bot_username() -> str:
         return getattr(bot.me, "username", "") or ""
 
-    def _build_record_links(record: dict[str, Any]) -> dict[str, Any]:
-        return build_links(
+    def _build_record_links(record: dict[str, Any], *, stream_enabled: bool = True) -> dict[str, Any]:
+        links = build_links(
             base_url=config.public_url,
             public_hash=str(record["public_hash"]),
             file_name=str(record["file_name"]),
@@ -77,6 +78,10 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             mime_type=str(record.get("mime_type") or "application/octet-stream"),
             aiku_player_url=config.aiku_player_url,
         )
+        if not stream_enabled:
+            links["stream_url"] = ""
+            links["uses_aiku_player"] = False
+        return links
 
     async def _force_info() -> tuple[str, str]:
         if not config.force_channel_id:
@@ -123,6 +128,15 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             return True
         if config.owner_id and user.id == config.owner_id:
             return True
+        settings = await db.get_runtime_settings()
+        if settings.get("maintenance"):
+            await flood_retry(
+                lambda: msg.reply_text(
+                    "<blockquote><b>Maintenance Mode</b>\n<i>Please try again later.</i></blockquote>",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            )
+            return False
         ban = await db.get_ban(user.id)
         if ban is not None:
             reason = html.escape(str(ban.get("reason") or "Banned"))
@@ -133,7 +147,7 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                 )
             )
             return False
-        if config.force_channel_id:
+        if config.force_channel_id and settings.get("force_join_enabled", True):
             try:
                 await flood_retry(lambda: bot.get_chat_member(config.force_channel_id, user.id))
             except UserNotParticipant:
@@ -173,7 +187,10 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
         record, _reused = await db.get_or_create_file(info, lambda: _copy_to_bin(src))
         if record is None:
             return None
-        return _build_record_links(record), str(record["public_hash"])
+        settings = await db.get_runtime_settings()
+        return _build_record_links(record, stream_enabled=settings.get("stream_links_enabled", True)), str(
+            record["public_hash"]
+        )
 
     @bot.on_message(filters.command("start") & filters.private)
     async def start_cmd(_client: Client, msg: Message) -> None:
@@ -342,7 +359,7 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
 
     @bot.on_message(
         filters.text
-        & ~filters.command(["start", "help", "ping", "link", "status", "stats", "ban", "unban", "broadcast"]),
+        & ~filters.command(["start", "help", "ping", "link", "admin", "status", "stats", "ban", "unban", "broadcast"]),
         group=1,
     )
     async def rename_reply(_client: Client, msg: Message) -> None:
@@ -370,7 +387,8 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
         if updated is None:
             await msg.reply_text("Could not rename file.", quote=True)
             return
-        links = _build_record_links(updated)
+        settings = await db.get_runtime_settings()
+        links = _build_record_links(updated, stream_enabled=settings.get("stream_links_enabled", True))
         try:
             await bot.edit_message_text(
                 chat_id=msg.chat.id,
@@ -563,6 +581,15 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                 logger.error("Channel handler failed for %s: %s", msg.id, type(exc).__name__, exc_info=True)
 
     if config.owner_id > 0:
+        register_admin_handlers(
+            bot,
+            config,
+            db,
+            pool,
+            _build_record_links,
+            _bot_username,
+            lambda key: pending_renames.pop(key, None),
+        )
         owner_filter = filters.user(config.owner_id) & filters.private
 
         @bot.on_message(filters.command("status") & owner_filter)

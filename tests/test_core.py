@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aiku_f2l import bot as bot_mod, config, media, messages, server, streamer
+from aiku_f2l import admin as admin_mod, bot as bot_mod, config, media, messages, server, streamer
 
 
 @pytest.mark.parametrize(
@@ -103,6 +103,31 @@ def test_sanitize_renamed_filename_preserves_extension() -> None:
     assert bot_mod._sanitize_renamed_filename("New Movie", "old.mkv") == "New Movie.mkv"
     assert bot_mod._sanitize_renamed_filename("New/Movie.mp4", "old.mkv") == "New_Movie.mp4"
     assert bot_mod._sanitize_renamed_filename("   ...  ", "old.mkv") is None
+
+
+def test_admin_panel_helpers() -> None:
+    assert admin_mod.parse_ban_input("123456 spam") == (123456, "spam")
+    assert admin_mod.parse_ban_input("-1001234567890") == (-1001234567890, "")
+    assert admin_mod.parse_ban_input("0") is None
+    assert admin_mod.parse_ban_input("abc") is None
+
+    kb = admin_mod.admin_home_keyboard()
+    labels = [[btn.text for btn in row] for row in kb.inline_keyboard]
+    assert labels == [
+        ["📊 Stats", "⚡ Live Load"],
+        ["👥 Users", "📁 Files"],
+        ["🚫 Bans", "📢 Broadcast"],
+        ["🛠 Settings", "🔄 Refresh"],
+        ["✕ Close"],
+    ]
+    stats_text = admin_mod.admin_stats_text({
+        "users": 10, "files": 20, "videos": 12, "other_files": 8,
+        "total_bytes": 1024 * 1024 * 50, "total_hits": 99,
+        "banned_users": 1, "banned_channels": 2,
+    })
+    assert "Total Users :" in stats_text
+    assert "50.00 MB" in stats_text
+    assert "99" in stats_text
 
 
 def test_extract_media_info_document_and_fallback() -> None:

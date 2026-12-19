@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from aiku_f2l.media import MediaInfo, build_public_hash
+from aiku_f2l.media import VIDEO_EXTENSIONS, MediaInfo, build_public_hash
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +39,12 @@ class Database:
         self.files = self._db["files"]
         self.users = self._db["users"]
         self.bans = self._db["bans"]
+        self.settings = self._db["settings"]
 
         self._hash_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._ingest_lock_refs: dict[str, int] = {}
+        self._runtime_cache: tuple[float, dict[str, bool]] | None = None
 
     async def ping(self) -> None:
         await self._client.admin.command("ping")
@@ -221,3 +224,101 @@ class Database:
 
     async def get_ban(self, target_id: int) -> dict[str, Any] | None:
         return await self.bans.find_one({"target_id": target_id})
+
+    async def count_bans(self) -> int:
+        return await self.bans.count_documents({})
+
+    async def list_bans(self, *, limit: int = 8, skip: int = 0) -> list[dict[str, Any]]:
+        cursor = self.bans.find({}).sort("banned_at", -1).skip(max(0, skip)).limit(max(1, limit))
+        return [doc async for doc in cursor]
+
+    async def list_users(self, *, limit: int = 8, skip: int = 0) -> list[dict[str, Any]]:
+        cursor = self.users.find({}).sort("joined_at", -1).skip(max(0, skip)).limit(max(1, limit))
+        return [doc async for doc in cursor]
+
+    async def list_files(self, *, limit: int = 6, skip: int = 0) -> list[dict[str, Any]]:
+        cursor = self.files.find({}).sort("created_at", -1).skip(max(0, skip)).limit(max(1, limit))
+        return [doc async for doc in cursor]
+
+    async def search_files(self, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
+        text = query.strip()
+        if not text:
+            return []
+        pattern = re.escape(text)
+        cursor = (
+            self.files.find(
+                {"$or": [{"public_hash": text.lower()}, {"file_name": {"$regex": pattern, "$options": "i"}}]}
+            )
+            .sort("last_seen_at", -1)
+            .limit(max(1, limit))
+        )
+        return [doc async for doc in cursor]
+
+    async def delete_file_by_hash(self, public_hash: str) -> dict[str, Any] | None:
+        doc = await self.files.find_one_and_delete({"public_hash": public_hash})
+        self._hash_cache.pop(public_hash, None)
+        return doc
+
+    async def get_stats(self) -> dict[str, int]:
+        users = await self.users.count_documents({})
+        files = await self.files.count_documents({})
+        banned_users = await self.bans.count_documents({"kind": "user"})
+        banned_channels = await self.bans.count_documents({"kind": "channel"})
+        ext_pattern = r"\.(" + "|".join(sorted(VIDEO_EXTENSIONS)) + r")$"
+        videos = await self.files.count_documents({
+            "$or": [
+                {"mime_type": {"$regex": "^video/", "$options": "i"}},
+                {"file_name": {"$regex": ext_pattern, "$options": "i"}},
+            ]
+        })
+        total_bytes = 0
+        total_hits = 0
+        agg = await self.files.aggregate(
+            [{"$group": {"_id": None, "bytes": {"$sum": "$file_size"}, "hits": {"$sum": "$hits"}}}]
+        )
+        async for row in agg:
+            total_bytes = int(row.get("bytes") or 0)
+            total_hits = int(row.get("hits") or 0)
+        return {
+            "users": users,
+            "files": files,
+            "videos": videos,
+            "other_files": max(0, files - videos),
+            "total_bytes": total_bytes,
+            "total_hits": total_hits,
+            "banned_users": banned_users,
+            "banned_channels": banned_channels,
+        }
+
+    async def get_runtime_settings(self) -> dict[str, bool]:
+        defaults = {
+            "maintenance": False,
+            "stream_links_enabled": True,
+            "force_join_enabled": True,
+        }
+        now = asyncio.get_running_loop().time()
+        if self._runtime_cache is not None and now < self._runtime_cache[0]:
+            return dict(self._runtime_cache[1])
+        try:
+            doc = await self.settings.find_one({"_id": "runtime"})
+        except PyMongoError as exc:
+            logger.warning("Failed to load runtime settings: %s", type(exc).__name__)
+            return defaults
+        resolved = dict(defaults)
+        if doc:
+            for key in defaults:
+                if isinstance(doc.get(key), bool):
+                    resolved[key] = doc[key]
+        self._runtime_cache = (now + 15.0, resolved)
+        return dict(resolved)
+
+    async def set_runtime_setting(self, key: str, value: bool) -> dict[str, bool]:
+        if key not in {"maintenance", "stream_links_enabled", "force_join_enabled"}:
+            raise ValueError(f"Unsupported runtime setting: {key}")
+        await self.settings.update_one(
+            {"_id": "runtime"},
+            {"$set": {key: bool(value), "updated_at": _utc_now()}},
+            upsert=True,
+        )
+        self._runtime_cache = None
+        return await self.get_runtime_settings()
