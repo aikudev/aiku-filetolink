@@ -7,6 +7,7 @@ import html
 import logging
 import time
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from pyrogram import Client, enums, filters
@@ -20,20 +21,20 @@ from pyrogram.errors import (
     UserIsBlocked,
     UserNotParticipant,
 )
-from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from aiku_f2l import __version__, uptime_seconds
 from aiku_f2l.config import Config
 from aiku_f2l.db import Database
-from aiku_f2l.media import build_links, extract_media_info
+from aiku_f2l.media import PUBLIC_HASH_LENGTH, build_links, extract_media_info
 from aiku_f2l.messages import (
-    about_keyboard,
-    about_text,
+    cancel_rename_keyboard,
     close_keyboard,
     format_links_html,
     help_text,
     link_buttons,
     start_keyboard,
+    styled_button,
     welcome_text,
 )
 from aiku_f2l.streamer import StreamPool, fetch_messages, flood_retry
@@ -42,10 +43,39 @@ logger = logging.getLogger(__name__)
 
 _BATCH_STEP = 10
 _LINKS_PER_MSG = 20
+_RENAME_TTL_SECONDS = 120.0
+_DEFAULT_BANNER = Path(__file__).resolve().parent / "assets" / "banner.jpg"
+
+
+def _sanitize_renamed_filename(new_raw: str, old_name: str) -> str | None:
+    cleaned = "".join(ch for ch in new_raw.strip() if ch >= " " and ch != "\x7f")
+    cleaned = cleaned.replace("/", "_").replace("\\", "_").strip(" .")
+    if not cleaned or len(cleaned) > 200:
+        return None
+    _, old_dot, old_ext = old_name.rpartition(".")
+    _, new_dot, new_ext = cleaned.rpartition(".")
+    if old_dot and old_ext and (not new_dot or not new_ext):
+        cleaned = f"{cleaned}.{old_ext}"
+    return cleaned
 
 
 def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPool) -> None:
     """Attach all user, group, channel, callback, and owner handlers to bot."""
+
+    pending_renames: dict[tuple[int, int], tuple[str, int, int, float]] = {}
+
+    def _bot_username() -> str:
+        return getattr(bot.me, "username", "") or ""
+
+    def _build_record_links(record: dict[str, Any]) -> dict[str, Any]:
+        return build_links(
+            base_url=config.public_url,
+            public_hash=str(record["public_hash"]),
+            file_name=str(record["file_name"]),
+            file_size=int(record.get("file_size") or 0),
+            mime_type=str(record.get("mime_type") or "application/octet-stream"),
+            aiku_player_url=config.aiku_player_url,
+        )
 
     async def _force_info() -> tuple[str, str]:
         if not config.force_channel_id:
@@ -59,6 +89,32 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
         username = getattr(chat, "username", None)
         url = f"https://t.me/{username}" if username else (getattr(chat, "invite_link", None) or "")
         return url, title
+
+    async def _is_bot_admin(chat_id: int) -> bool:
+        me = bot.me
+        if me is None:
+            return False
+        try:
+            member = await flood_retry(lambda: bot.get_chat_member(chat_id, me.id))
+        except Exception:
+            return False
+        return member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
+
+    async def _can_modify_message(msg: Message, user_id: int | None) -> bool:
+        chat = msg.chat
+        if chat is None:
+            return False
+        if chat.type == enums.ChatType.PRIVATE:
+            return True
+        if user_id is None:
+            return False
+        if config.owner_id and user_id == config.owner_id:
+            return True
+        try:
+            member = await flood_retry(lambda: bot.get_chat_member(chat.id, user_id))
+        except Exception:
+            return False
+        return member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
 
     async def _check_access(msg: Message) -> bool:
         user = msg.from_user
@@ -82,13 +138,13 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             except UserNotParticipant:
                 url, title = await _force_info()
                 kb = (
-                    InlineKeyboardMarkup([[InlineKeyboardButton(f"Join {title}", url=url)]])
+                    InlineKeyboardMarkup([[styled_button(f"Join {title}", url=url, style="PRIMARY")]])
                     if url
                     else None
                 )
                 await flood_retry(
                     lambda: msg.reply_text(
-                        f"Please join <b>{html.escape(title or 'our channel')}</b> to use this bot.",
+                        f"Please join <b>{html.escape(title or 'our channel')}</b> to continue.",
                         parse_mode=enums.ParseMode.HTML,
                         reply_markup=kb,
                     )
@@ -109,31 +165,14 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                 return None
         return int(copied.id) if copied is not None else None
 
-    async def _is_bot_admin(chat_id: int) -> bool:
-        me = bot.me
-        if me is None:
-            return False
-        try:
-            member = await flood_retry(lambda: bot.get_chat_member(chat_id, me.id))
-        except Exception:
-            return False
-        return member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
-
-    async def _process_media(src: Message) -> dict[str, Any] | None:
+    async def _process_media(src: Message) -> tuple[dict[str, Any], str] | None:
         info = extract_media_info(src)
         if info is None:
             return None
         record, _reused = await db.get_or_create_file(info, lambda: _copy_to_bin(src))
         if record is None:
             return None
-        return build_links(
-            base_url=config.public_url,
-            public_hash=str(record["public_hash"]),
-            file_name=str(record["file_name"]),
-            file_size=int(record.get("file_size") or 0),
-            mime_type=str(record.get("mime_type") or "application/octet-stream"),
-            aiku_player_url=config.aiku_player_url,
-        )
+        return _build_record_links(record), str(record["public_hash"])
 
     @bot.on_message(filters.command("start") & filters.private)
     async def start_cmd(_client: Client, msg: Message) -> None:
@@ -142,11 +181,36 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
         if not await _check_access(msg):
             return
         force_url, force_title = await _force_info()
+        caption = welcome_text(
+            msg.from_user.first_name if msg.from_user else "there",
+            msg.from_user.id if msg.from_user else None,
+        )
+        markup = start_keyboard(
+            updates_url=config.updates_url,
+            support_url=config.support_url,
+            force_url=force_url,
+            force_title=force_title,
+        )
+        banner: str | None = config.banner_url or (str(_DEFAULT_BANNER) if _DEFAULT_BANNER.is_file() else None)
+        if banner:
+            try:
+                await flood_retry(
+                    lambda: msg.reply_photo(
+                        photo=banner,
+                        caption=caption,
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=markup,
+                        quote=True,
+                    )
+                )
+                return
+            except Exception as exc:
+                logger.warning("Banner reply failed (%s); falling back to text", type(exc).__name__)
         await flood_retry(
             lambda: msg.reply_text(
-                welcome_text(msg.from_user.first_name if msg.from_user else "there"),
+                caption,
                 parse_mode=enums.ParseMode.HTML,
-                reply_markup=start_keyboard(force_url, force_title),
+                reply_markup=markup,
                 disable_web_page_preview=True,
                 quote=True,
             )
@@ -168,22 +232,6 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             )
         )
 
-    @bot.on_message(filters.command("about") & filters.private)
-    async def about_cmd(_client: Client, msg: Message) -> None:
-        if msg.from_user:
-            await db.ensure_user(msg.from_user.id, msg.from_user.first_name or "")
-        if not await _check_access(msg):
-            return
-        await flood_retry(
-            lambda: msg.reply_text(
-                about_text(__version__),
-                parse_mode=enums.ParseMode.HTML,
-                reply_markup=about_keyboard(),
-                disable_web_page_preview=True,
-                quote=True,
-            )
-        )
-
     @bot.on_message(filters.command("ping"))
     async def ping_cmd(_client: Client, msg: Message) -> None:
         t0 = time.monotonic()
@@ -193,35 +241,134 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             lambda: sent.edit_text(f"<b>Pong!</b> <code>{ms:.1f} ms</code>", parse_mode=enums.ParseMode.HTML)
         )
 
-    @bot.on_callback_query(filters.regex(r"^(help|about|close)$"))
+    @bot.on_callback_query(filters.regex(r"^(help|close|del_msg|ren_cancel|ren:[0-9a-f]+)$"))
     async def ui_callbacks(_client: Client, cb: CallbackQuery) -> None:
         action = cb.data or ""
         msg = cb.message
+        user_id = cb.from_user.id if cb.from_user else None
         if msg is None:
             await cb.answer()
             return
         try:
-            await cb.answer()
-            if action == "close":
+            if action == "help":
+                await cb.answer()
+                text = help_text(config.max_batch_files)
+                if getattr(msg, "photo", None):
+                    await msg.edit_caption(
+                        caption=text,
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=close_keyboard(),
+                    )
+                else:
+                    await msg.edit_text(
+                        text,
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=close_keyboard(),
+                        disable_web_page_preview=True,
+                    )
+            elif action == "close":
+                await cb.answer()
                 await msg.delete()
-            elif action == "help":
-                await msg.edit_text(
-                    help_text(config.max_batch_files),
-                    parse_mode=enums.ParseMode.HTML,
-                    reply_markup=close_keyboard(),
-                    disable_web_page_preview=True,
+            elif action == "del_msg":
+                if not await _can_modify_message(msg, user_id):
+                    await cb.answer("Not allowed.", show_alert=True)
+                    return
+                await cb.answer("Deleted")
+                await msg.delete()
+            elif action == "ren_cancel":
+                if msg.chat and user_id is not None:
+                    pending_renames.pop((msg.chat.id, user_id), None)
+                await cb.answer("Cancelled")
+                await msg.delete()
+            elif action.startswith("ren:"):
+                public_hash = action.split(":", 1)[1]
+                if len(public_hash) != PUBLIC_HASH_LENGTH or user_id is None or msg.chat is None:
+                    await cb.answer("Unavailable.", show_alert=True)
+                    return
+                if not await _can_modify_message(msg, user_id):
+                    await cb.answer("Not allowed.", show_alert=True)
+                    return
+                record = await db.get_file_by_hash(public_hash)
+                if record is None:
+                    await cb.answer("File not found.", show_alert=True)
+                    return
+                await cb.answer()
+                old_name = html.escape(str(record.get("file_name") or "file"))
+                prompt = await flood_retry(
+                    lambda: msg.reply_text(
+                        f"<blockquote>Send the new filename for:\n<i>{old_name}</i></blockquote>",
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=cancel_rename_keyboard(),
+                        quote=True,
+                    )
                 )
-            elif action == "about":
-                await msg.edit_text(
-                    about_text(__version__),
-                    parse_mode=enums.ParseMode.HTML,
-                    reply_markup=about_keyboard(),
-                    disable_web_page_preview=True,
+                pending_renames[(msg.chat.id, user_id)] = (
+                    public_hash,
+                    msg.id,
+                    prompt.id,
+                    time.monotonic() + _RENAME_TTL_SECONDS,
                 )
         except (MessageNotModified, MessageDeleteForbidden):
             pass
         except Exception as exc:
             logger.error("Callback %s failed: %s", action, type(exc).__name__, exc_info=True)
+
+    @bot.on_message(
+        filters.text
+        & ~filters.command(["start", "help", "ping", "link", "status", "stats", "ban", "unban", "broadcast"]),
+        group=1,
+    )
+    async def rename_reply(_client: Client, msg: Message) -> None:
+        if msg.chat is None or msg.from_user is None or not msg.text:
+            return
+        key = (msg.chat.id, msg.from_user.id)
+        entry = pending_renames.get(key)
+        if entry is None:
+            return
+        public_hash, card_msg_id, prompt_msg_id, expires_at = entry
+        if time.monotonic() > expires_at:
+            pending_renames.pop(key, None)
+            return
+        pending_renames.pop(key, None)
+
+        record = await db.get_file_by_hash(public_hash)
+        if record is None:
+            await msg.reply_text("File not found.", quote=True)
+            return
+        new_name = _sanitize_renamed_filename(msg.text, str(record.get("file_name") or ""))
+        if not new_name:
+            await msg.reply_text("Invalid filename. Try again.", quote=True)
+            return
+        updated = await db.rename_file(public_hash, new_name)
+        if updated is None:
+            await msg.reply_text("Could not rename file.", quote=True)
+            return
+        links = _build_record_links(updated)
+        try:
+            await bot.edit_message_text(
+                chat_id=msg.chat.id,
+                message_id=card_msg_id,
+                text=format_links_html(links, _bot_username()),
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=link_buttons(links, public_hash),
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            logger.warning("Could not edit renamed card: %s", type(exc).__name__)
+            await flood_retry(
+                lambda: msg.reply_text(
+                    format_links_html(links, _bot_username()),
+                    parse_mode=enums.ParseMode.HTML,
+                    reply_markup=link_buttons(links, public_hash),
+                    disable_web_page_preview=True,
+                    quote=True,
+                )
+            )
+        for mid in (prompt_msg_id, msg.id):
+            try:
+                await bot.delete_messages(msg.chat.id, mid)
+            except Exception:
+                pass
 
     @bot.on_message(
         filters.private
@@ -241,16 +388,19 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             await db.ensure_user(msg.from_user.id, msg.from_user.first_name or "")
         if not await _check_access(msg):
             return
-        status = await flood_retry(lambda: msg.reply_text("Processing file...", quote=True))
+        status = await flood_retry(
+            lambda: msg.reply_text("<i>Generating link...</i>", parse_mode=enums.ParseMode.HTML, quote=True)
+        )
         try:
-            links = await _process_media(msg)
-            if links is None:
+            result = await _process_media(msg)
+            if result is None:
                 await status.edit_text("Could not process this file. Please try again.")
                 return
+            links, public_hash = result
             await status.edit_text(
-                format_links_html(links),
+                format_links_html(links, _bot_username()),
                 parse_mode=enums.ParseMode.HTML,
-                reply_markup=link_buttons(links),
+                reply_markup=link_buttons(links, public_hash),
                 disable_web_page_preview=True,
             )
         except Exception as exc:
@@ -273,7 +423,7 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
         if replied is None or extract_media_info(replied) is None:
             await flood_retry(
                 lambda: msg.reply_text(
-                    "Reply to a media file with <code>/link</code>.",
+                    "Reply to a file with <code>/link</code>.",
                     parse_mode=enums.ParseMode.HTML,
                     quote=True,
                 )
@@ -300,17 +450,20 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                 )
                 return
 
-        status = await flood_retry(lambda: msg.reply_text("Processing...", quote=True))
+        status = await flood_retry(
+            lambda: msg.reply_text("<i>Processing...</i>", parse_mode=enums.ParseMode.HTML, quote=True)
+        )
         try:
             if count == 1:
-                links = await _process_media(replied)
-                if links is None:
+                result = await _process_media(replied)
+                if result is None:
                     await status.edit_text("Could not process this file.")
                     return
+                links, public_hash = result
                 await status.edit_text(
-                    format_links_html(links),
+                    format_links_html(links, _bot_username()),
                     parse_mode=enums.ParseMode.HTML,
-                    reply_markup=link_buttons(links),
+                    reply_markup=link_buttons(links, public_hash),
                     disable_web_page_preview=True,
                 )
                 return
@@ -324,15 +477,16 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                     partial(fetch_messages, bot, chat.id, ids, timeout=float(config.setup_deadline))
                 )
                 for item in batch:
-                    links = await _process_media(item)
-                    if links:
+                    result = await _process_media(item)
+                    if result:
+                        links, _ = result
                         results.append(html.escape(links["download_url"]))
                     else:
                         failed += 1
 
             for idx in range(0, len(results), _LINKS_PER_MSG):
                 chunk = results[idx : idx + _LINKS_PER_MSG]
-                body = f"<b>Batch Links ({len(chunk)}):</b>\n\n<code>" + "\n".join(chunk) + "</code>"
+                body = f"<blockquote><b>Links ({len(chunk)}) :</b>\n" + "\n".join(chunk) + "</blockquote>"
                 await flood_retry(
                     partial(
                         msg.reply_text,
@@ -363,17 +517,18 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             if not await _is_bot_admin(chat.id):
                 return
             try:
-                links = await _process_media(msg)
-                if links is None:
+                result = await _process_media(msg)
+                if result is None:
                     return
+                links, public_hash = result
                 try:
-                    await flood_retry(lambda: msg.edit_reply_markup(reply_markup=link_buttons(links)))
+                    await flood_retry(lambda: msg.edit_reply_markup(reply_markup=link_buttons(links, public_hash)))
                 except (MessageNotModified, MessageDeleteForbidden, MessageIdInvalid):
                     await flood_retry(
                         lambda: msg.reply_text(
-                            format_links_html(links),
+                            format_links_html(links, _bot_username()),
                             parse_mode=enums.ParseMode.HTML,
-                            reply_markup=link_buttons(links),
+                            reply_markup=link_buttons(links, public_hash),
                             disable_web_page_preview=True,
                         )
                     )
@@ -388,12 +543,12 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             loads = "\n".join(f"• Client {k}: <code>{v}</code>" for k, v in pool.snapshot().items()) or "• None"
             await flood_retry(
                 lambda: msg.reply_text(
-                    "<b>Aiku File to Link — Status</b>\n\n"
-                    f"Version: <code>{html.escape(__version__)}</code>\n"
+                    "<b>Status</b>\n\n"
+                    f"<blockquote>Version: <code>{html.escape(__version__)}</code>\n"
                     f"Uptime: <code>{uptime_seconds()}s</code>\n"
                     f"Clients: <code>{pool.client_count}</code>\n"
                     f"Active streams: <code>{pool.total_load}</code>\n\n"
-                    f"{loads}",
+                    f"{loads}</blockquote>",
                     parse_mode=enums.ParseMode.HTML,
                     quote=True,
                 )
@@ -405,9 +560,8 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             files = await db.count_files()
             await flood_retry(
                 lambda: msg.reply_text(
-                    "<b>Database Stats</b>\n\n"
-                    f"Users: <code>{users}</code>\n"
-                    f"Stored files: <code>{files}</code>",
+                    f"<blockquote><b>Users :</b> <code>{users}</code>\n"
+                    f"<b>Files :</b> <code>{files}</code></blockquote>",
                     parse_mode=enums.ParseMode.HTML,
                     quote=True,
                 )

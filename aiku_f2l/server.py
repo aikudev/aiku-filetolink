@@ -14,7 +14,6 @@ from urllib.parse import quote
 from aiohttp import web
 from pymongo.errors import PyMongoError
 
-from aiku_f2l import __version__, uptime_seconds
 from aiku_f2l.config import Config
 from aiku_f2l.db import Database
 from aiku_f2l.media import PUBLIC_HASH_LENGTH, human_size, quote_name
@@ -142,29 +141,19 @@ def create_app(config: Config, db: Database, pool: StreamPool, bot_username: dic
         page = (
             "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<meta name='robots' content='noindex,nofollow'>"
             "<title>Aiku File to Link</title>"
             "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
             "background:#070709;color:#f4f4f6;font-family:system-ui,sans-serif;}"
-            "main{text-align:center;padding:24px;}h1{margin:0 0 8px;font-size:24px;}"
-            "p{margin:0;color:#a1a1aa;font-size:14px;}</style></head>"
-            "<body><main><h1>Aiku File to Link</h1>"
-            f"<p>Running · v{html.escape(__version__)}</p></main></body></html>"
+            "main{text-align:center;padding:24px;}h1{margin:0;font-size:20px;}</style></head>"
+            "<body><main><h1>Aiku File to Link</h1></main></body></html>"
         )
         return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     @routes.get("/status", allow_head=True)
     async def status(_request: web.Request) -> web.Response:
         return web.json_response(
-            {
-                "name": config.name,
-                "version": __version__,
-                "status": "ready" if pool.client_count > 0 else "starting",
-                "uptime": uptime_seconds(),
-                "bot": f"@{bot_username['value']}" if bot_username.get("value") else None,
-                "active_clients": pool.client_count,
-                "active_streams": pool.total_load,
-                "loads": pool.snapshot(),
-            },
+            {"status": "ready" if pool.client_count > 0 else "starting"},
             headers={"Access-Control-Allow-Origin": "*"},
         )
 

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aiku_f2l import config, media, messages, server, streamer
+from aiku_f2l import bot as bot_mod, config, media, messages, server, streamer
 
 
 @pytest.mark.parametrize(
@@ -42,11 +42,16 @@ def test_build_links_video_with_aiku_player() -> None:
     assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == "https://aiku.example.com/"
     assert parse_qs(parsed.query)["url"] == [links["download_url"] + "?disposition=inline"]
 
-    text = messages.format_links_html(links)
-    assert "Download Link:" in text
-    assert "Stream Link:" in text
-    markup = messages.link_buttons(links)
-    assert [btn.text for btn in markup.inline_keyboard[0]] == ["▶️ Stream in Aiku", "⬇️ Download"]
+    text = messages.format_links_html(links, "aiku_bot")
+    assert "File Name :" in text
+    assert "File Size :" in text
+    assert "Download :" in text
+    assert "Watch Online :" in text
+    assert "CC : @aiku_bot" in text
+    assert "github.com" not in text.lower()
+    markup = messages.link_buttons(links, "0123456789abcdef0123")
+    assert [btn.text for btn in markup.inline_keyboard[0]] == ["↓ Download", "▸ Watch"]
+    assert [btn.text for btn in markup.inline_keyboard[1]] == ["⌫ Delete", "✎ Rename"]
 
 
 def test_build_links_video_fallback_without_aiku_url() -> None:
@@ -59,8 +64,8 @@ def test_build_links_video_fallback_without_aiku_url() -> None:
         aiku_player_url="",
     )
     assert links["stream_url"] == "https://bot.example.com/watch/f/0123456789abcdef0123/clip.mp4"
-    markup = messages.link_buttons(links)
-    assert [btn.text for btn in markup.inline_keyboard[0]] == ["▶️ Stream", "⬇️ Download"]
+    markup = messages.link_buttons(links, "0123456789abcdef0123")
+    assert [btn.text for btn in markup.inline_keyboard[0]] == ["↓ Download", "▸ Watch"]
 
 
 def test_build_links_non_video_download_only() -> None:
@@ -74,11 +79,28 @@ def test_build_links_non_video_download_only() -> None:
     )
     assert links["is_video"] is False
     assert links["stream_url"] == ""
-    text = messages.format_links_html(links)
-    assert "Download Link:" in text
-    assert "Stream Link:" not in text
-    markup = messages.link_buttons(links)
-    assert [btn.text for btn in markup.inline_keyboard[0]] == ["⬇️ Download"]
+    text = messages.format_links_html(links, "aiku_bot")
+    assert "Download :" in text
+    assert "Watch Online :" not in text
+    markup = messages.link_buttons(links, "0123456789abcdef0123")
+    assert [btn.text for btn in markup.inline_keyboard[0]] == ["↓ Download"]
+    assert [btn.text for btn in markup.inline_keyboard[1]] == ["⌫ Delete", "✎ Rename"]
+
+
+def test_start_ui_has_no_github_and_respects_custom_urls() -> None:
+    welcome = messages.welcome_text("Alex", 42)
+    assert "github" not in welcome.lower()
+    assert "<blockquote>" in welcome
+    default_kb = messages.start_keyboard()
+    assert [btn.text for btn in default_kb.inline_keyboard[0]] == ["Help", "Close"]
+    custom_kb = messages.start_keyboard(updates_url="https://t.me/upd", support_url="https://t.me/sup")
+    assert [btn.text for btn in custom_kb.inline_keyboard[0]] == ["Updates ⚡", "Support 🛠️"]
+
+
+def test_sanitize_renamed_filename_preserves_extension() -> None:
+    assert bot_mod._sanitize_renamed_filename("New Movie", "old.mkv") == "New Movie.mkv"
+    assert bot_mod._sanitize_renamed_filename("New/Movie.mp4", "old.mkv") == "New_Movie.mp4"
+    assert bot_mod._sanitize_renamed_filename("   ...  ", "old.mkv") is None
 
 
 def test_extract_media_info_document_and_fallback() -> None:

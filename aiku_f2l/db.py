@@ -90,6 +90,20 @@ class Database:
     async def get_file_by_unique_id(self, unique_id: str) -> dict[str, Any] | None:
         return await self.files.find_one({"file_unique_id": unique_id})
 
+    async def rename_file(self, public_hash: str, new_name: str) -> dict[str, Any] | None:
+        """Update stored display filename and refresh cache."""
+        res = await self.files.update_one(
+            {"public_hash": public_hash},
+            {"$set": {"file_name": new_name, "last_seen_at": _utc_now()}},
+        )
+        self._hash_cache.pop(public_hash, None)
+        if res.matched_count == 0:
+            return None
+        doc = await self.files.find_one({"public_hash": public_hash})
+        if doc is not None:
+            self._cache_put(doc)
+        return doc
+
     async def get_or_create_file(
         self,
         info: MediaInfo,

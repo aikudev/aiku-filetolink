@@ -212,6 +212,9 @@ class Config:
     workers: int = 8
     set_commands: bool = True
     session_dir: str = "/tmp/aiku_f2l/sessions"
+    updates_url: str = ""
+    support_url: str = ""
+    banner_url: str = ""
 
 
 def load_config() -> Config:
@@ -297,6 +300,19 @@ def load_config() -> Config:
     workers = _parse_int("WORKERS", 8, problems, minimum=1)
     set_commands = _parse_bool("SET_COMMANDS", True, problems)
     session_dir = _clean_str("SESSION_DIR", "/tmp/aiku_f2l/sessions")
+    updates_url = _clean_str("UPDATES_URL")
+    support_url = _clean_str("SUPPORT_URL")
+    banner_url = _clean_str("BANNER_URL")
+
+    for url_key, url_val in (
+        ("UPDATES_URL", updates_url),
+        ("SUPPORT_URL", support_url),
+        ("BANNER_URL", banner_url),
+    ):
+        if url_val:
+            parsed_opt = urlsplit(url_val)
+            if parsed_opt.scheme not in {"http", "https"} or not parsed_opt.netloc:
+                problems.append(f"{url_key} must be an http(s) URL")
 
     if problems:
         raise ConfigError(problems)
@@ -329,4 +345,7 @@ def load_config() -> Config:
         workers=workers,
         set_commands=set_commands,
         session_dir=session_dir,
+        updates_url=updates_url,
+        support_url=support_url,
+        banner_url=banner_url,
     )

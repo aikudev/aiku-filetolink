@@ -74,11 +74,10 @@ async def _start_secondary_clients(
 
 async def _set_bot_commands(bot: Client, owner_id: int) -> None:
     commands = [
-        BotCommand("start", "Start bot"),
-        BotCommand("help", "Help guide"),
-        BotCommand("about", "About Aiku File to Link"),
-        BotCommand("ping", "Check bot latency"),
-        BotCommand("link", "Generate link (group reply)"),
+        BotCommand("start", "Start"),
+        BotCommand("help", "Help"),
+        BotCommand("ping", "Ping"),
+        BotCommand("link", "Get link (group reply)"),
     ]
     if owner_id > 0:
         commands.extend([
