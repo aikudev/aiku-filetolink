@@ -124,5 +124,9 @@ def close_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[styled_button("✕ Close", callback_data="close", style="DANGER")]])
 
 
+def help_close_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[styled_button("✕ Close", callback_data="back_start", style="DANGER")]])
+
+
 def cancel_rename_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[styled_button("✕ Cancel", callback_data="ren_cancel", style="DANGER")]])

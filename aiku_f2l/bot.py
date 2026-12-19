@@ -31,6 +31,7 @@ from aiku_f2l.messages import (
     cancel_rename_keyboard,
     close_keyboard,
     format_links_html,
+    help_close_keyboard,
     help_text,
     link_buttons,
     start_keyboard,
@@ -241,7 +242,7 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
             lambda: sent.edit_text(f"<b>Pong!</b> <code>{ms:.1f} ms</code>", parse_mode=enums.ParseMode.HTML)
         )
 
-    @bot.on_callback_query(filters.regex(r"^(help|close|del_msg|ren_cancel|ren:[0-9a-f]+)$"))
+    @bot.on_callback_query(filters.regex(r"^(help|back_start|close|del_msg|ren_cancel|ren:[0-9a-f]+)$"))
     async def ui_callbacks(_client: Client, cb: CallbackQuery) -> None:
         action = cb.data or ""
         msg = cb.message
@@ -257,13 +258,39 @@ def register_handlers(bot: Client, config: Config, db: Database, pool: StreamPoo
                     await msg.edit_caption(
                         caption=text,
                         parse_mode=enums.ParseMode.HTML,
-                        reply_markup=close_keyboard(),
+                        reply_markup=help_close_keyboard(),
                     )
                 else:
                     await msg.edit_text(
                         text,
                         parse_mode=enums.ParseMode.HTML,
                         reply_markup=close_keyboard(),
+                        disable_web_page_preview=True,
+                    )
+            elif action == "back_start":
+                await cb.answer()
+                force_url, force_title = await _force_info()
+                caption = welcome_text(
+                    cb.from_user.first_name if cb.from_user else "there",
+                    user_id,
+                )
+                markup = start_keyboard(
+                    updates_url=config.updates_url,
+                    support_url=config.support_url,
+                    force_url=force_url,
+                    force_title=force_title,
+                )
+                if getattr(msg, "photo", None):
+                    await msg.edit_caption(
+                        caption=caption,
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=markup,
+                    )
+                else:
+                    await msg.edit_text(
+                        caption,
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=markup,
                         disable_web_page_preview=True,
                     )
             elif action == "close":

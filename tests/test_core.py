@@ -95,6 +95,8 @@ def test_start_ui_has_no_github_and_respects_custom_urls() -> None:
     assert [btn.text for btn in default_kb.inline_keyboard[0]] == ["Help", "Close"]
     custom_kb = messages.start_keyboard(updates_url="https://t.me/upd", support_url="https://t.me/sup")
     assert [btn.text for btn in custom_kb.inline_keyboard[0]] == ["Updates ⚡", "Support 🛠️"]
+    assert messages.help_close_keyboard().inline_keyboard[0][0].callback_data == "back_start"
+    assert messages.close_keyboard().inline_keyboard[0][0].callback_data == "close"
 
 
 def test_sanitize_renamed_filename_preserves_extension() -> None:
