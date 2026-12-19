@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+*.env
+!config.env.example
+__pycache__
+*.py[cod]
+*.session*
+.pytest_cache
+.ruff_cache
+tests
+README.md

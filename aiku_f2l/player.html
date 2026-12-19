@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{TITLE}} — Aiku File to Link</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #070709;
+      color: #f4f4f6;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 960px;
+      background: #111115;
+      border: 1px solid #24242b;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .head {
+      padding: 14px 18px;
+      border-bottom: 1px solid #24242b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #e51919; font-weight: 700; }
+    .name { font-size: 15px; font-weight: 600; word-break: break-word; }
+    .meta { font-size: 13px; color: #a1a1aa; }
+    video { display: block; width: 100%; max-height: 70vh; background: #000; }
+    .actions {
+      padding: 14px 18px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      border-top: 1px solid #24242b;
+    }
+    a.btn, button.btn {
+      appearance: none;
+      border: 1px solid #2f2f38;
+      background: #1a1a21;
+      color: #f4f4f6;
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    a.btn.primary { background: #e51919; border-color: #e51919; }
+    a.btn:hover, button.btn:hover { filter: brightness(1.1); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="head">
+      <div>
+        <div class="brand">Aiku File to Link</div>
+        <div class="name">{{TITLE}}</div>
+      </div>
+      <div class="meta">{{SIZE}}</div>
+    </div>
+    <video id="player" controls playsinline preload="metadata" src="{{STREAM_URL}}"></video>
+    <div class="actions">
+      <a class="btn primary" href="{{DOWNLOAD_URL}}">Download</a>
+      <button class="btn" id="copyBtn" type="button" data-url="{{STREAM_URL}}">Copy Stream Link</button>
+    </div>
+  </main>
+  <script>
+    const btn = document.getElementById("copyBtn");
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.url || "");
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = "Copy Stream Link"; }, 1800);
+      } catch {
+        btn.textContent = "Copy failed";
+      }
+    });
+  </script>
+</body>
+</html>

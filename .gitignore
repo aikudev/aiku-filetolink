@@ -1,0 +1,12 @@
+.env
+*.env
+!config.env.example
+__pycache__/
+*.py[cod]
+*.session*
+*.log
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
